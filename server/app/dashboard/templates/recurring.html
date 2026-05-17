@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}Ledger — Recurring{% endblock %}
+{% block content %}
+<div class="page-header">
+    <h1>Recurring Charges</h1>
+    <div>
+        <span style="font-size:14px;color:var(--text-dim);">Monthly total: </span>
+        <span style="font-size:18px;font-weight:700;color:var(--danger);">${{ "%.2f"|format(monthly_total) }}</span>
+    </div>
+</div>
+
+<div class="filters">
+    <div class="form-group">
+        <label>Status</label>
+        <select id="statusFilter" class="form-control" style="width:160px" onchange="filterStreams()">
+            <option value="">All</option>
+            <option value="active" {{ 'selected' if filter_status == 'active' }}>Active</option>
+            <option value="early">Early Detection</option>
+            <option value="tombstoned">Tombstoned</option>
+        </select>
+    </div>
+    <div class="form-group">
+        <label>Action</label>
+        <select id="actionFilter" class="form-control" style="width:150px" onchange="filterStreams()">
+            <option value="">All</option>
+            <option value="keep">Keep</option>
+            <option value="cancel_pending">Cancel Pending</option>
+            <option value="cancelled">Cancelled</option>
+            <option value="ignore">Ignore</option>
+        </select>
+    </div>
+    <div class="form-group">
+        <label>Sort</label>
+        <select id="sortSelect" class="form-control" style="width:150px" onchange="filterStreams()">
+            <option value="amount_desc">Amount (high-low)</option>
+            <option value="amount_asc">Amount (low-high)</option>
+            <option value="next_date">Next Charge</option>
+            <option value="last_date">Last Charge</option>
+        </select>
+    </div>
+</div>
+
+<div id="streamGrid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:16px;">
+    {% for s in streams %}
+    <div class="card stream-card" data-status="{{ s.status }}" data-action="{{ s.user_action }}" data-amount="{{ s.average_amount or 0 }}" data-next="{{ s.predicted_next_date or '' }}" data-last="{{ s.last_date or '' }}">
+        <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:10px;">
+            <div>
+                <div style="font-weight:600;font-size:14px;">{{ s.merchant_name or 'Unknown' }}</div>
+                <div style="font-size:11px;color:var(--text-dim);">{{ s.frequency }} · {{ s.account_name }}</div>
+            </div>
+            <div style="text-align:right;">
+                <div style="font-size:18px;font-weight:700;color:var(--danger);">${{ "%.2f"|format(s.average_amount or 0) }}</div>
+                <div style="font-size:11px;color:var(--text-dim);">avg/charge</div>
+            </div>
+        </div>
+        <div style="display:flex;gap:12px;font-size:12px;color:var(--text-dim);margin-bottom:12px;">
+            <div><i class="fas fa-calendar"></i> Last: {{ s.last_date or '—' }}</div>
+            <div><i class="fas fa-forward"></i> Next: {{ s.predicted_next_date or '—' }}</div>
+        </div>
+        <div style="display:flex;gap:12px;align-items:center;justify-content:space-between;">
+            <div>
+                {% if s.status == 'MATURE' %}<span class="badge badge-success">Mature</span>
+                {% elif s.status == 'EARLY_DETECTION' %}<span class="badge badge-warning">Early</span>
+                {% else %}<span class="badge badge-danger">Tombstoned</span>{% endif %}
+                {% if s.detection_source == 'custom' %}<span class="badge" style="background:rgba(107,114,128,.15);color:#6b7280;margin-left:4px;">Custom</span>{% endif %}
+            </div>
+            <div style="display:flex;gap:4px;">
+                <button class="btn btn-sm {{ 'btn-success' if s.user_action == 'keep' else 'btn-outline' }}" onclick="setAction({{ s.id }}, 'keep')" title="Keep">
+                    <i class="fas fa-check"></i>
+                </button>
+                <button class="btn btn-sm {{ 'btn-danger' if s.user_action == 'cancel_pending' else 'btn-outline' }}" onclick="setAction({{ s.id }}, 'cancel_pending')" title="Cancel Pending">
+                    <i class="fas fa-clock"></i>
+                </button>
+                <button class="btn btn-sm {{ 'btn-danger' if s.user_action == 'cancelled' else 'btn-outline' }}" onclick="setAction({{ s.id }}, 'cancelled')" title="Cancelled">
+                    <i class="fas fa-times"></i>
+                </button>
+                <button class="btn btn-sm {{ '' if s.user_action != 'ignore' else 'btn-outline' }}" onclick="setAction({{ s.id }}, 'ignore')" title="Ignore" style="{{ 'background:var(--text-dim);color:#fff;' if s.user_action == 'ignore' else '' }}">
+                    <i class="fas fa-eye-slash"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <div class="empty-state" style="grid-column:1/-1;">
+        <i class="fas fa-repeat"></i>
+        <p>No recurring charges detected yet. Sync your accounts first.</p>
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+function setAction(id, action) {
+    apiPost('/api/recurring/' + id + '/action', {user_action: action})
+        .then(function() { showToast('Updated'); setTimeout(function() { location.reload(); }, 400); })
+        .catch(function() { showToast('Failed', 'error'); });
+}
+function filterStreams() {
+    var status = document.getElementById('statusFilter').value;
+    var action = document.getElementById('actionFilter').value;
+    document.querySelectorAll('.stream-card').forEach(function(card) {
+        var show = true;
+        if (status === 'active' && card.dataset.status === 'TOMBSTONED') show = false;
+        if (status === 'early' && card.dataset.status !== 'EARLY_DETECTION') show = false;
+        if (status === 'tombstoned' && card.dataset.status !== 'TOMBSTONED') show = false;
+        if (action && card.dataset.action !== action) show = false;
+        card.style.display = show ? '' : 'none';
+    });
+}
+</script>
+{% endblock %}

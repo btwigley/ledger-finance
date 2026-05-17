@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}Ledger — Accounts{% endblock %}
+{% block content %}
+<div class="page-header">
+    <h1>Linked Accounts</h1>
+    <div style="display:flex;align-items:center;gap:16px;">
+        <span style="font-size:13px;color:var(--text-dim);">{{ item_count }}/{{ max_items }} institutions</span>
+        {% if item_count < max_items %}
+        <button class="btn btn-primary btn-sm" onclick="linkAccount()"><i class="fas fa-plus"></i> Link Account</button>
+        {% else %}
+        <span class="badge badge-warning">Item limit reached</span>
+        {% endif %}
+    </div>
+</div>
+
+{% for item in items %}
+<div class="card" style="margin-bottom:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:12px;">
+        <div>
+            <h3 style="font-size:16px;font-weight:600;">{{ item.institution_name }}</h3>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:2px;">
+                Linked {{ item.created_at }} · Last synced: {{ item.last_synced_at or 'Never' }}
+            </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+            {% if item.status == 'healthy' %}<span class="badge badge-success">Healthy</span>
+            {% elif item.status == 'reauth_required' %}<span class="badge badge-warning">Re-auth Required</span>
+            {% else %}<span class="badge badge-danger">Error</span>{% endif %}
+            {% if item.status == 'reauth_required' %}
+            <button class="btn btn-sm btn-primary" onclick="relinkAccount({{ item.id }})"><i class="fas fa-link"></i> Re-link</button>
+            {% endif %}
+            <button class="btn btn-outline btn-sm" onclick="syncNow({{ item.id }})"><i class="fas fa-sync"></i> Sync</button>
+        </div>
+    </div>
+    <table>
+        <thead>
+            <tr>
+                <th>Account</th>
+                <th>Type</th>
+                <th>Mask</th>
+                <th style="text-align:right">Balance</th>
+                <th style="text-align:right">Available</th>
+                <th style="text-align:right">Limit</th>
+                <th>Default BU</th>
+                <th>Business</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for a in item.accounts %}
+            <tr>
+                <td>{{ a.name }}</td>
+                <td><span class="badge" style="background:rgba(107,114,128,.15);color:#6b7280;">{{ a.subtype or a.type }}</span></td>
+                <td style="color:var(--text-dim);">{{ a.mask or '—' }}</td>
+                <td style="text-align:right">${{ "%.2f"|format(a.current_balance or 0) }}</td>
+                <td style="text-align:right">${{ "%.2f"|format(a.available_balance or 0) }}</td>
+                <td style="text-align:right">{{ "$%.2f"|format(a.credit_limit) if a.credit_limit else '—' }}</td>
+                <td>
+                    <select class="form-control" style="width:120px;padding:4px 6px;font-size:11px;" onchange="setAccountBU({{ a.id }}, this.value)">
+                        <option value="">— None —</option>
+                        {% for bu in all_business_units %}
+                        <option value="{{ bu }}" {{ 'selected' if a.default_business_unit == bu }}>{{ bu }}</option>
+                        {% endfor %}
+                    </select>
+                </td>
+                <td style="text-align:center;">
+                    <input type="checkbox" {{ 'checked' if a.is_business_account }} onchange="setAccountBiz({{ a.id }}, this.checked)">
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="card empty-state">
+    <i class="fas fa-building-columns"></i>
+    <p>No accounts linked yet.</p>
+    <button class="btn btn-primary" style="margin-top:16px;" onclick="linkAccount()"><i class="fas fa-plus"></i> Link Your First Account</button>
+</div>
+{% endfor %}
+
+<script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+{% endblock %}
+{% block scripts %}
+<script>
+var _linkInFlight = false;
+function linkAccount() {
+    if (_linkInFlight) return;
+    _linkInFlight = true;
+    fetch('/api/link-token').then(function(r) {
+        if (!r.ok) throw new Error();
+        return r.json();
+    }).then(function(data) {
+        var handler = Plaid.create({
+            token: data.link_token,
+            onSuccess: function(publicToken, metadata) {
+                apiPost('/api/exchange', {
+                    public_token: publicToken,
+                    institution_id: metadata.institution.institution_id,
+                    institution_name: metadata.institution.name
+                }).then(function() {
+                    showToast('Account linked! Syncing...');
+                    setTimeout(function() { location.reload(); }, 2000);
+                }).catch(function() { showToast('Link failed', 'error'); });
+            },
+            onExit: function() { _linkInFlight = false; }
+        });
+        handler.open();
+    }).catch(function() {
+        showToast('Failed to create link token', 'error');
+        _linkInFlight = false;
+    });
+}
+function relinkAccount(itemId) {
+    if (_linkInFlight) return;
+    _linkInFlight = true;
+    fetch('/api/link-token?item_id=' + itemId).then(function(r) {
+        if (!r.ok) throw new Error();
+        return r.json();
+    }).then(function(data) {
+        var handler = Plaid.create({
+            token: data.link_token,
+            onSuccess: function() {
+                showToast('Re-linked! Syncing...');
+                syncNow(itemId);
+                setTimeout(function() { location.reload(); }, 2000);
+            },
+            onExit: function() { _linkInFlight = false; }
+        });
+        handler.open();
+    }).catch(function() {
+        showToast('Failed to create link token', 'error');
+        _linkInFlight = false;
+    });
+}
+function syncNow(itemId) {
+    apiPost('/api/sync', {item_id: itemId}).then(function(data) {
+        showToast('Sync complete: ' + (data.added || 0) + ' added');
+        setTimeout(function() { location.reload(); }, 1000);
+    }).catch(function() { showToast('Sync failed', 'error'); });
+}
+function setAccountBU(accountId, bu) {
+    apiPost('/api/accounts/' + accountId + '/settings', {default_business_unit: bu || null})
+        .then(function() { showToast('Updated'); })
+        .catch(function() { showToast('Failed', 'error'); });
+}
+function setAccountBiz(accountId, isBiz) {
+    apiPost('/api/accounts/' + accountId + '/settings', {is_business_account: isBiz})
+        .then(function() { showToast('Updated'); })
+        .catch(function() { showToast('Failed', 'error'); });
+}
+</script>
+{% endblock %}

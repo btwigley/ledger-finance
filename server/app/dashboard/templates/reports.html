@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}Ledger — Reports{% endblock %}
+{% block head %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+{% endblock %}
+{% block content %}
+<div class="page-header">
+    <h1>Business Expense Reports</h1>
+    <a href="/api/export/reports?{{ query_string }}" class="btn btn-outline btn-sm"><i class="fas fa-download"></i> Export CSV</a>
+</div>
+
+<form method="GET" action="/reports">
+<div class="filters">
+    <div class="form-group">
+        <label>Period</label>
+        <select name="period" class="form-control" style="width:150px" onchange="this.form.submit()">
+            <option value="month" {{ 'selected' if period == 'month' }}>This Month</option>
+            <option value="quarter" {{ 'selected' if period == 'quarter' }}>This Quarter</option>
+            <option value="ytd" {{ 'selected' if period == 'ytd' }}>Year to Date</option>
+            <option value="custom" {{ 'selected' if period == 'custom' }}>Custom Range</option>
+        </select>
+    </div>
+    {% if period == 'custom' %}
+    <div class="form-group">
+        <label>From</label>
+        <input type="date" name="date_from" class="form-control" value="{{ date_from }}" style="width:150px">
+    </div>
+    <div class="form-group">
+        <label>To</label>
+        <input type="date" name="date_to" class="form-control" value="{{ date_to }}" style="width:150px">
+    </div>
+    <div class="form-group" style="align-self:end">
+        <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+    </div>
+    {% endif %}
+</div>
+</form>
+
+<div class="card-grid">
+    <div class="stat-card">
+        <div class="label">Total Spend</div>
+        <div class="value amount-negative">${{ "%.2f"|format(total_spend) }}</div>
+    </div>
+    <div class="stat-card">
+        <div class="label">Business / Deductible</div>
+        <div class="value" style="color:var(--success);">${{ "%.2f"|format(deductible_total) }}</div>
+    </div>
+    <div class="stat-card">
+        <div class="label">Personal / Non-deductible</div>
+        <div class="value" style="color:var(--text-dim);">${{ "%.2f"|format(non_deductible_total) }}</div>
+    </div>
+</div>
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:24px;">
+    <div class="card">
+        <h3 style="font-size:14px;margin-bottom:16px;">By Business Unit</h3>
+        <canvas id="buChart" height="240"></canvas>
+    </div>
+    <div class="card">
+        <h3 style="font-size:14px;margin-bottom:16px;">Top Categories</h3>
+        <canvas id="catChart" height="240"></canvas>
+    </div>
+</div>
+
+{% for bu_name, bu_data in breakdown.items() %}
+<div class="card" style="margin-bottom:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h3 style="font-size:14px;">{{ bu_name }}</h3>
+        <span style="font-size:16px;font-weight:700;">${{ "%.2f"|format(bu_data.total) }}</span>
+    </div>
+    <table>
+        <thead>
+            <tr><th>Category</th><th style="text-align:right">Amount</th><th style="text-align:right">Count</th><th>Deductible</th></tr>
+        </thead>
+        <tbody>
+            {% for cat in bu_data.categories %}
+            <tr>
+                <td>{{ cat.name }}</td>
+                <td style="text-align:right">${{ "%.2f"|format(cat.amount) }}</td>
+                <td style="text-align:right">{{ cat.count }}</td>
+                <td>{% if cat.deductible %}<i class="fas fa-check" style="color:var(--success);"></i>{% else %}—{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endfor %}
+{% endblock %}
+{% block scripts %}
+<script>
+(function() {
+    var buData = {{ bu_chart_data|tojson }};
+    if (buData.labels.length) {
+        new Chart(document.getElementById('buChart'), {
+            type: 'bar',
+            data: {
+                labels: buData.labels,
+                datasets: [{
+                    data: buData.values,
+                    backgroundColor: ['#6366f1','#22c55e','#f59e0b','#ef4444','#3b82f6','#8b5cf6','#ec4899'],
+                    borderWidth: 0
+                }]
+            },
+            options: {
+                responsive: true,
+                indexAxis: 'y',
+                plugins: { legend: { display: false } },
+                scales: { x: { ticks: { color: '#8b8fa3' }, grid: { color: '#2e3144' } }, y: { ticks: { color: '#8b8fa3' }, grid: { display: false } } }
+            }
+        });
+    }
+    var catData = {{ cat_chart_data|tojson }};
+    if (catData.labels.length) {
+        new Chart(document.getElementById('catChart'), {
+            type: 'bar',
+            data: {
+                labels: catData.labels,
+                datasets: [{
+                    data: catData.values,
+                    backgroundColor: '#6366f1',
+                    borderWidth: 0
+                }]
+            },
+            options: {
+                responsive: true,
+                indexAxis: 'y',
+                plugins: { legend: { display: false } },
+                scales: { x: { ticks: { color: '#8b8fa3' }, grid: { color: '#2e3144' } }, y: { ticks: { color: '#8b8fa3' }, grid: { display: false } } }
+            }
+        });
+    }
+})();
+</script>
+{% endblock %}

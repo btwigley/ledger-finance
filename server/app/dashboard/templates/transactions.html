@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% block title %}Ledger — Transactions{% endblock %}
+{% block content %}
+<div class="page-header">
+    <h1>Transactions</h1>
+    <div style="display:flex;gap:8px;">
+        <a href="/api/export/transactions?{{ query_string }}" class="btn btn-outline btn-sm"><i class="fas fa-download"></i> CSV</a>
+    </div>
+</div>
+
+<form method="GET" action="/transactions">
+<div class="filters">
+    <div class="form-group">
+        <label>From</label>
+        <input type="date" name="date_from" class="form-control" value="{{ filters.date_from or '' }}" style="width:150px">
+    </div>
+    <div class="form-group">
+        <label>To</label>
+        <input type="date" name="date_to" class="form-control" value="{{ filters.date_to or '' }}" style="width:150px">
+    </div>
+    <div class="form-group">
+        <label>Account</label>
+        <select name="account_id" class="form-control" style="width:180px">
+            <option value="">All Accounts</option>
+            {% for a in accounts %}<option value="{{ a.id }}" {{ 'selected' if filters.account_id == a.id|string }}>{{ a.name }} ({{ a.mask }})</option>{% endfor %}
+        </select>
+    </div>
+    <div class="form-group">
+        <label>Business Unit</label>
+        <select name="business_unit" class="form-control" style="width:150px">
+            <option value="">All</option>
+            {% for bu in business_units %}<option value="{{ bu }}" {{ 'selected' if filters.business_unit == bu }}>{{ bu }}</option>{% endfor %}
+        </select>
+    </div>
+    <div class="form-group">
+        <label>Category</label>
+        <select name="expense_category" class="form-control" style="width:150px">
+            <option value="">All</option>
+            {% for c in categories %}<option value="{{ c }}" {{ 'selected' if filters.expense_category == c }}>{{ c }}</option>{% endfor %}
+        </select>
+    </div>
+    <div class="form-group">
+        <label>Status</label>
+        <select name="reviewed" class="form-control" style="width:130px">
+            <option value="">All</option>
+            <option value="0" {{ 'selected' if filters.reviewed == '0' }}>Unreviewed</option>
+            <option value="1" {{ 'selected' if filters.reviewed == '1' }}>Reviewed</option>
+        </select>
+    </div>
+    <div class="form-group">
+        <label>Search</label>
+        <input type="text" name="q" class="form-control" value="{{ filters.q or '' }}" placeholder="Merchant or description" style="width:200px">
+    </div>
+    <div class="form-group" style="align-self:end">
+        <button type="submit" class="btn btn-primary btn-sm"><i class="fas fa-search"></i> Filter</button>
+    </div>
+</div>
+</form>
+
+<div class="card">
+    <table>
+        <thead>
+            <tr>
+                <th><input type="checkbox" id="selectAll"></th>
+                <th>Date</th>
+                <th>Merchant / Description</th>
+                <th>Category</th>
+                <th>Business Unit</th>
+                <th style="text-align:right">Amount</th>
+                <th>Account</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for t in transactions %}
+            <tr id="txn-{{ t.id }}" data-id="{{ t.id }}">
+                <td><input type="checkbox" class="txn-check" value="{{ t.id }}"></td>
+                <td style="white-space:nowrap">{{ t.date }}</td>
+                <td>
+                    <div>{{ t.merchant_name or t.name }}</div>
+                    {% if t.merchant_name and t.name != t.merchant_name %}
+                    <div style="font-size:11px;color:var(--text-dim);">{{ t.name }}</div>
+                    {% endif %}
+                </td>
+                <td>
+                    {% if t.expense_category %}
+                    <span class="badge badge-info">{{ t.expense_category }}</span>
+                    {% else %}
+                    <span class="badge" style="background:rgba(107,114,128,.15);color:#6b7280;">—</span>
+                    {% endif %}
+                </td>
+                <td>
+                    {% if t.business_unit %}
+                    <span class="badge {{ 'badge-success' if t.is_deductible else 'badge-info' }}">{{ t.business_unit }}</span>
+                    {% endif %}
+                </td>
+                <td style="text-align:right;white-space:nowrap;" class="{{ 'amount-positive' if t.amount < 0 else 'amount-negative' }}">
+                    ${{ "%.2f"|format(t.amount|abs) }}
+                </td>
+                <td style="font-size:12px;color:var(--text-dim);">{{ t.account_name }}</td>
+                <td>
+                    <button class="btn btn-outline btn-sm" onclick="openCategorize({{ t.id }})"><i class="fas fa-tag"></i></button>
+                    {% if not t.reviewed %}
+                    <button class="btn btn-outline btn-sm" onclick="markReviewed({{ t.id }})"><i class="fas fa-check"></i></button>
+                    {% endif %}
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="8" class="empty-state">No transactions match your filters.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% if total_pages > 1 %}
+    <div class="pagination">
+        {% if page > 1 %}<a href="?page={{ page - 1 }}&{{ query_string }}">&laquo;</a>{% endif %}
+        {% for p in range(1, total_pages + 1) %}
+            {% if p == page %}<span class="active">{{ p }}</span>
+            {% elif p <= 3 or p > total_pages - 2 or (p >= page - 1 and p <= page + 1) %}<a href="?page={{ p }}&{{ query_string }}">{{ p }}</a>
+            {% elif p == 4 or p == total_pages - 2 %}<span>&hellip;</span>{% endif %}
+        {% endfor %}
+        {% if page < total_pages %}<a href="?page={{ page + 1 }}&{{ query_string }}">&raquo;</a>{% endif %}
+    </div>
+    {% endif %}
+</div>
+
+<div id="categorizeModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:1000;align-items:center;justify-content:center;">
+    <div class="card" style="width:420px;">
+        <h3 style="font-size:16px;margin-bottom:16px;">Categorize Transaction</h3>
+        <input type="hidden" id="catTxnId">
+        <div class="form-group">
+            <label>Business Unit</label>
+            <select id="catBU" class="form-control">
+                <option value="">— None —</option>
+                {% for bu in all_business_units %}<option value="{{ bu }}">{{ bu }}</option>{% endfor %}
+            </select>
+        </div>
+        <div class="form-group">
+            <label>Expense Category</label>
+            <input type="text" id="catCategory" class="form-control" placeholder="e.g. hosting, saas_tools">
+        </div>
+        <div class="form-group">
+            <label><input type="checkbox" id="catDeductible"> Tax Deductible</label>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button class="btn btn-outline btn-sm" onclick="closeCategorize()">Cancel</button>
+            <button class="btn btn-primary btn-sm" onclick="saveCategorize()">Save</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+document.getElementById('selectAll').addEventListener('change', function() {
+    document.querySelectorAll('.txn-check').forEach(function(cb) { cb.checked = this.checked; }.bind(this));
+});
+function openCategorize(id) {
+    document.getElementById('catTxnId').value = id;
+    document.getElementById('categorizeModal').style.display = 'flex';
+}
+function closeCategorize() {
+    document.getElementById('categorizeModal').style.display = 'none';
+}
+function saveCategorize() {
+    var id = document.getElementById('catTxnId').value;
+    apiPost('/api/transactions/' + id + '/categorize', {
+        business_unit: document.getElementById('catBU').value || null,
+        expense_category: document.getElementById('catCategory').value || null,
+        is_deductible: document.getElementById('catDeductible').checked
+    }).then(function() {
+        showToast('Transaction categorized');
+        closeCategorize();
+        setTimeout(function() { location.reload(); }, 500);
+    }).catch(function() { showToast('Failed to save', 'error'); });
+}
+function markReviewed(id) {
+    apiPost('/api/transactions/' + id + '/review', {}).then(function() {
+        showToast('Marked as reviewed');
+        var row = document.getElementById('txn-' + id);
+        if (row) row.style.opacity = '0.5';
+    }).catch(function() { showToast('Failed', 'error'); });
+}
+</script>
+{% endblock %}

@@ -1,0 +1,223 @@
+{% extends "base.html" %}
+{% block title %}Ledger — Rules{% endblock %}
+{% block content %}
+<div class="page-header">
+    <h1>Categorization Rules</h1>
+    <div style="display:flex;gap:8px;">
+        <button class="btn btn-outline btn-sm" onclick="reapplyRules()" id="reapplyBtn"><i class="fas fa-rotate"></i> Re-apply All</button>
+        <button class="btn btn-primary btn-sm" onclick="openRuleModal()"><i class="fas fa-plus"></i> New Rule</button>
+    </div>
+</div>
+
+<div class="card" style="overflow-x:auto;">
+    <table style="min-width:700px;">
+        <thead>
+            <tr>
+                <th style="width:50px;">Pri</th>
+                <th style="min-width:100px;">Description</th>
+                <th style="min-width:200px;">Match</th>
+                <th style="min-width:120px;">Output</th>
+                <th style="text-align:right;width:45px;">Hits</th>
+                <th style="width:80px;">Last</th>
+                <th style="width:110px;">Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in rules %}
+            <tr>
+                <td style="font-weight:600;">{{ r.priority }}</td>
+                <td style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px;">{{ r.description or '—' }}</td>
+                <td>
+                    <span style="font-size:11px;color:var(--text-dim);">{{ r.match_field }}</span>
+                    <span style="font-size:11px;color:var(--primary);"> {{ r.match_op }} </span>
+                    <code style="font-size:11px;background:var(--surface-2);padding:2px 6px;border-radius:4px;word-break:break-all;">{{ r.match_value[:50] }}{{ '…' if r.match_value|length > 50 }}</code>
+                </td>
+                <td>
+                    <span class="badge badge-info">{{ r.business_unit }}</span>
+                    <span style="font-size:11px;">{{ r.expense_category }}</span>
+                    {% if r.is_deductible %}<i class="fas fa-check" style="color:var(--success);font-size:10px;margin-left:4px;" title="Deductible"></i>{% endif %}
+                </td>
+                <td style="text-align:right">{{ r.hit_count or 0 }}</td>
+                <td style="font-size:11px;color:var(--text-dim);white-space:nowrap;">{{ r.last_matched_at[:11] if r.last_matched_at else '—' }}</td>
+                <td style="white-space:nowrap;">
+                    <button class="btn btn-outline btn-sm" onclick="editRule({{ r.id }})" title="Edit"><i class="fas fa-pen"></i></button>
+                    <button class="btn btn-outline btn-sm" onclick="testRuleById({{ r.id }})" title="Test"><i class="fas fa-flask"></i></button>
+                    <button class="btn btn-outline btn-sm" onclick="toggleRule({{ r.id }}, {{ 'false' if r.enabled else 'true' }})" title="{{ 'Disable' if r.enabled else 'Enable' }}">
+                        <i class="fas {{ 'fa-pause' if r.enabled else 'fa-play' }}"></i>
+                    </button>
+                    <button class="btn btn-outline btn-sm btn-danger" onclick="deleteRule({{ r.id }})" title="Delete"><i class="fas fa-trash"></i></button>
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="7" class="empty-state">No rules defined. Add starter rules or create your own.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div id="ruleModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:1000;align-items:center;justify-content:center;padding:16px;">
+    <div class="card" style="width:100%;max-width:540px;max-height:85vh;overflow-y:auto;">
+        <h3 style="font-size:16px;margin-bottom:16px;" id="ruleModalTitle">New Rule</h3>
+        <input type="hidden" id="ruleId">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+            <div class="form-group">
+                <label>Priority</label>
+                <input type="number" id="rulePriority" class="form-control" value="100">
+            </div>
+            <div class="form-group">
+                <label>Description</label>
+                <input type="text" id="ruleDesc" class="form-control" placeholder="What this rule catches">
+            </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+            <div class="form-group">
+                <label>Match Field</label>
+                <select id="ruleField" class="form-control">
+                    <option value="merchant_name">merchant_name</option>
+                    <option value="name">name</option>
+                    <option value="pfc_detailed">pfc_detailed</option>
+                    <option value="pfc_primary">pfc_primary</option>
+                    <option value="mcc">mcc</option>
+                    <option value="counterparty_website">counterparty_website</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Match Op</label>
+                <select id="ruleOp" class="form-control">
+                    <option value="regex">regex</option>
+                    <option value="equals">equals</option>
+                    <option value="in">in</option>
+                </select>
+            </div>
+        </div>
+        <div class="form-group">
+            <label>Match Value</label>
+            <input type="text" id="ruleValue" class="form-control" placeholder="e.g. (vercel|netlify|aws)">
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+            <div class="form-group">
+                <label>Business Unit</label>
+                <select id="ruleBU" class="form-control">
+                    <option value="">— None —</option>
+                    {% for bu in all_business_units %}<option value="{{ bu }}">{{ bu }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Expense Category</label>
+                <input type="text" id="ruleCategory" class="form-control" placeholder="e.g. hosting">
+            </div>
+        </div>
+        <div class="form-group">
+            <label><input type="checkbox" id="ruleDeductible"> Tax Deductible</label>
+        </div>
+        <div id="testResults" style="display:none;margin-bottom:12px;">
+            <div style="font-size:12px;color:var(--text-dim);margin-bottom:6px;">Preview matches:</div>
+            <div id="testResultsList" style="max-height:150px;overflow-y:auto;font-size:12px;background:var(--surface-2);border-radius:var(--radius);padding:8px;"></div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" onclick="testCurrentRule()"><i class="fas fa-flask"></i> Test</button>
+            <button class="btn btn-outline btn-sm" onclick="closeRuleModal()">Cancel</button>
+            <button class="btn btn-primary btn-sm" onclick="saveRule()">Save</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+var _rulesData = {{ rules|tojson }};
+var _rulesMap = {};
+_rulesData.forEach(function(r) { _rulesMap[r.id] = r; });
+
+function reapplyRules() {
+    var btn = document.getElementById('reapplyBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Applying...';
+    apiPost('/api/rules/apply', {}).then(function(data) {
+        showToast('Rules applied: ' + (data.matched || 0) + ' matched');
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-rotate"></i> Re-apply All';
+        setTimeout(function() { location.reload(); }, 800);
+    }).catch(function() {
+        showToast('Failed to apply rules', 'error');
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-rotate"></i> Re-apply All';
+    });
+}
+function openRuleModal(data) {
+    document.getElementById('ruleId').value = data ? data.id : '';
+    document.getElementById('ruleModalTitle').textContent = data ? 'Edit Rule' : 'New Rule';
+    document.getElementById('rulePriority').value = data ? data.priority : 100;
+    document.getElementById('ruleDesc').value = data ? (data.description || '') : '';
+    document.getElementById('ruleField').value = data ? data.match_field : 'merchant_name';
+    document.getElementById('ruleOp').value = data ? data.match_op : 'regex';
+    document.getElementById('ruleValue').value = data ? data.match_value : '';
+    document.getElementById('ruleBU').value = data ? (data.business_unit || '') : '';
+    document.getElementById('ruleCategory').value = data ? (data.expense_category || '') : '';
+    document.getElementById('ruleDeductible').checked = data ? data.is_deductible : false;
+    document.getElementById('testResults').style.display = 'none';
+    document.getElementById('ruleModal').style.display = 'flex';
+}
+function editRule(id) {
+    var data = _rulesMap[id];
+    if (data) openRuleModal(data);
+}
+function testRuleById(id) {
+    var data = _rulesMap[id];
+    if (data) {
+        openRuleModal(data);
+        testCurrentRule();
+    }
+}
+function closeRuleModal() { document.getElementById('ruleModal').style.display = 'none'; }
+function saveRule() {
+    var id = document.getElementById('ruleId').value;
+    var body = {
+        priority: parseInt(document.getElementById('rulePriority').value),
+        description: document.getElementById('ruleDesc').value || null,
+        match_field: document.getElementById('ruleField').value,
+        match_op: document.getElementById('ruleOp').value,
+        match_value: document.getElementById('ruleValue').value,
+        business_unit: document.getElementById('ruleBU').value || null,
+        expense_category: document.getElementById('ruleCategory').value || null,
+        is_deductible: document.getElementById('ruleDeductible').checked
+    };
+    var url = id ? '/api/rules/' + id : '/api/rules';
+    apiPost(url, body).then(function() {
+        showToast('Rule saved');
+        closeRuleModal();
+        setTimeout(function() { location.reload(); }, 400);
+    }).catch(function() { showToast('Failed to save', 'error'); });
+}
+function deleteRule(id) {
+    if (!confirm('Delete this rule?')) return;
+    fetch('/api/rules/' + id, {method: 'DELETE'}).then(function(r) {
+        if (!r.ok) throw new Error();
+        showToast('Rule deleted');
+        setTimeout(function() { location.reload(); }, 400);
+    }).catch(function() { showToast('Failed', 'error'); });
+}
+function toggleRule(id, enable) {
+    apiPost('/api/rules/' + id + '/toggle', {enabled: enable}).then(function() {
+        showToast(enable ? 'Rule enabled' : 'Rule disabled');
+        setTimeout(function() { location.reload(); }, 400);
+    }).catch(function() { showToast('Failed', 'error'); });
+}
+function testCurrentRule() {
+    var field = document.getElementById('ruleField').value;
+    var op = document.getElementById('ruleOp').value;
+    var value = document.getElementById('ruleValue').value;
+    if (!value) return;
+    apiPost('/api/rules/preview', {match_field: field, match_op: op, match_value: value}).then(function(data) {
+        var el = document.getElementById('testResultsList');
+        if (!data.hits || !data.hits.length) {
+            el.textContent = 'No matches found.';
+        } else {
+            el.innerHTML = data.hits.map(function(h) {
+                return '<div style="padding:3px 0;border-bottom:1px solid var(--border);">' + h.date + ' — ' + (h.merchant_name || h.name) + ' — $' + Math.abs(h.amount).toFixed(2) + '</div>';
+            }).join('');
+        }
+        document.getElementById('testResults').style.display = 'block';
+    }).catch(function() { showToast('Preview failed', 'error'); });
+}
+</script>
+{% endblock %}

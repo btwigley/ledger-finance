@@ -1,0 +1,30 @@
+[Unit]
+Description=Ledger Finance Tracker API
+After=network.target mysql.service redis.service
+Wants=mysql.service redis.service
+
+[Service]
+Type=simple
+User=svc_ledger
+Group=svc_ledger
+WorkingDirectory=/opt/ledger/server
+ExecStart=/opt/ledger/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8084 --workers 1
+Restart=always
+RestartSec=5
+Environment=PATH=/opt/ledger/venv/bin:/usr/local/bin:/usr/bin
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/ledger
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ledger-api
+
+[Install]
+WantedBy=multi-user.target

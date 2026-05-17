@@ -1,0 +1,36 @@
+# Ledger Dependencies
+# Python 3.12+
+
+# Core Framework
+fastapi==0.129.2
+uvicorn[standard]==0.34.0
+pydantic==2.10.6
+pydantic-settings==2.8.1
+
+# Database
+sqlalchemy==2.0.38
+pymysql==1.1.1
+
+# Redis
+redis==5.2.1
+
+# Plaid
+plaid-python==39.2.0
+
+# Scheduling
+APScheduler==3.11.2
+
+# Templating (dashboard)
+jinja2==3.1.6
+python-multipart==0.0.20
+
+# HTTP Client
+httpx==0.28.1
+
+# Security
+cryptography==46.0.3
+bcrypt==5.0.0
+
+# Utilities
+python-dotenv==1.0.1
+python-dateutil==2.9.0
