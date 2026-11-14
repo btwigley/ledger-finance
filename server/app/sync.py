@@ -1,21 +1,22 @@
 """Plaid transaction sync engine.
 
 Uses /transactions/sync (cursor-based) exclusively.
-Handles added/modified/removed in a single DB transaction.
+Handles new accounts and added/modified/removed in a single DB transaction;
+a failed sync rolls all of it back and leaves the cursor where it was.
 Refreshes account balances via /accounts/get after each sync.
 Detects ITEM_LOGIN_REQUIRED for re-auth flow.
 """
 
+import json
 import logging
 import random
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from plaid.exceptions import ApiException
 from plaid.model.accounts_get_request import AccountsGetRequest
 from plaid.model.transactions_sync_request import TransactionsSyncRequest
 from plaid.model.transactions_sync_request_options import TransactionsSyncRequestOptions
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -25,16 +26,83 @@ from .plaid_client import get_plaid_client
 
 logger = logging.getLogger(__name__)
 
+# Automatic retry of transient failures. A transient Plaid failure (HTTP 5xx or
+# 429, or an API, institution or rate-limit error) leaves the item in "error"
+# but eligible for the scheduler again after an exponential backoff, up to a
+# bound. Login-required and other failures wait for a manual sync.
+TRANSIENT_MARKER = "[transient] "
+TRANSIENT_ERROR_TYPES = frozenset({"API_ERROR", "INSTITUTION_ERROR", "RATE_LIMIT_EXCEEDED"})
+MAX_TRANSIENT_RETRIES = 6
+RETRY_BACKOFF_BASE_SECONDS = 15 * 60
+RETRY_BACKOFF_CAP_SECONDS = 24 * 60 * 60
+
+
+class UnknownAccountError(RuntimeError):
+    """A transaction names an account Plaid did not return for this item."""
+
+
+def _utcnow() -> datetime:
+    # Naive UTC, matching how the DateTime columns store and return values.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _plaid_error(e: ApiException) -> tuple[str, str]:
+    """Return (error_code, error_type) from a Plaid ApiException body."""
+    body = getattr(e, "body", None)
+    if not body:
+        return "", ""
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, TypeError):
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    return str(data.get("error_code") or ""), str(data.get("error_type") or "")
+
+
+def _is_transient(e: ApiException) -> bool:
+    status = getattr(e, "status", None)
+    if isinstance(status, int) and (status == 429 or status >= 500):
+        return True
+    _, error_type = _plaid_error(e)
+    return error_type in TRANSIENT_ERROR_TYPES
+
+
+def _record_failure(
+    db: Session, item_id: int, started_at: datetime, error: str, status: str
+) -> None:
+    """Discard everything the failed sync applied, then log the failure on its own.
+
+    The rollback keeps the cursor and the transaction rows at their pre-sync
+    state, so nothing from a half-applied page survives. sync_item owns its
+    transaction: callers must not leave pending work in the session.
+    """
+    db.rollback()
+    item = db.query(PlaidItem).filter(PlaidItem.id == item_id).first()
+    if item is not None:
+        item.status = status
+    db.add(SyncLog(
+        item_id=item_id,
+        started_at=started_at,
+        finished_at=_utcnow(),
+        error=error[:2000],
+    ))
+    db.commit()
+
 
 def sync_item(item_id: int, db: Session) -> dict:
-    """Sync transactions for a single Plaid Item. Returns counts dict."""
+    """Sync transactions for a single Plaid Item. Returns counts dict.
+
+    All writes (new accounts, added/modified/removed transactions, the cursor)
+    commit together or not at all.
+    """
     item = db.query(PlaidItem).filter(PlaidItem.id == item_id).first()
     if not item:
         raise ValueError(f"Item {item_id} not found")
 
-    log = SyncLog(item_id=item_id, started_at=datetime.now(timezone.utc))
-    db.add(log)
-    db.flush()
+    started_at = _utcnow()
+    plaid_item_id = item.plaid_item_id
+    institution_name = item.institution_name
 
     client = get_plaid_client()
     settings = get_settings()
@@ -61,26 +129,41 @@ def sync_item(item_id: int, db: Session) -> dict:
             cursor = resp.next_cursor
             has_more = resp.has_more
 
+        # An account added to an existing bank connection appears in the
+        # transaction pages before it exists here. Store it first, inside this
+        # same transaction.
+        known = {
+            a.plaid_account_id
+            for a in db.query(Account).filter(Account.item_id == item.id).all()
+        }
+        referenced = {t.account_id for t in added_all + modified_all}
+        if referenced - known:
+            _upsert_accounts(client, access_token, item.id, db)
+
         added_count = _upsert_transactions(db, item, added_all)
         modified_count = _upsert_transactions(db, item, modified_all)
         removed_count = _soft_delete_transactions(db, removed_ids)
 
         item.cursor = cursor
-        item.last_synced_at = datetime.now(timezone.utc)
+        item.last_synced_at = _utcnow()
         item.status = "healthy"
 
-        log.added_count = added_count
-        log.modified_count = modified_count
-        log.removed_count = removed_count
-        log.finished_at = datetime.now(timezone.utc)
+        db.add(SyncLog(
+            item_id=item_id,
+            started_at=started_at,
+            finished_at=_utcnow(),
+            added_count=added_count,
+            modified_count=modified_count,
+            removed_count=removed_count,
+        ))
         db.commit()
 
         _refresh_balances(access_token, item.id, db)
 
         logger.info(
             "Synced item=%s inst=%s added=%d modified=%d removed=%d",
-            item.plaid_item_id,
-            item.institution_name,
+            plaid_item_id,
+            institution_name,
             added_count,
             modified_count,
             removed_count,
@@ -92,61 +175,82 @@ def sync_item(item_id: int, db: Session) -> dict:
         }
 
     except ApiException as e:
-        error_code = ""
-        if hasattr(e, "body") and e.body:
-            import json
-            try:
-                body = json.loads(e.body)
-                error_code = body.get("error_code", "")
-            except (json.JSONDecodeError, TypeError):
-                pass
-
+        error_code, _ = _plaid_error(e)
         if error_code == "ITEM_LOGIN_REQUIRED":
-            item.status = "reauth_required"
-            log.error = "ITEM_LOGIN_REQUIRED"
-            log.finished_at = datetime.now(timezone.utc)
-            db.commit()
+            _record_failure(db, item_id, started_at, "ITEM_LOGIN_REQUIRED", "reauth_required")
             logger.warning(
                 "Item %s (%s) requires re-authentication",
-                item.plaid_item_id,
-                item.institution_name,
+                plaid_item_id,
+                institution_name,
             )
             return {"error": "reauth_required"}
 
-        log.error = str(e)[:2000]
-        log.finished_at = datetime.now(timezone.utc)
-        item.status = "error"
-        db.commit()
-        logger.exception("Sync failed for item %s", item.plaid_item_id)
+        marker = TRANSIENT_MARKER if _is_transient(e) else ""
+        _record_failure(db, item_id, started_at, marker + str(e), "error")
+        logger.exception("Sync failed for item %s", plaid_item_id)
         raise
 
     except Exception as e:
-        log.error = str(e)[:2000]
-        log.finished_at = datetime.now(timezone.utc)
-        item.status = "error"
-        db.commit()
-        logger.exception("Sync failed for item %s", item.plaid_item_id)
+        _record_failure(db, item_id, started_at, str(e) or type(e).__name__, "error")
+        logger.exception("Sync failed for item %s", plaid_item_id)
         raise
 
 
-def sync_all_healthy(db: Session) -> list[dict]:
-    """Sync all items with status='healthy'. Called by scheduler.
+def _retry_due(item_id: int, db: Session, now: datetime) -> bool:
+    """True when an errored item's failures are all transient and its backoff has passed."""
+    logs = (
+        db.query(SyncLog)
+        .filter(SyncLog.item_id == item_id)
+        .order_by(SyncLog.id.desc())
+        .limit(MAX_TRANSIENT_RETRIES + 1)
+        .all()
+    )
+    failures = 0
+    last_failure_at = None
+    for log in logs:
+        if not log.error:
+            break  # the last success ends the failure streak
+        if not log.error.startswith(TRANSIENT_MARKER):
+            return False  # a non-transient failure waits for a manual sync
+        failures += 1
+        if last_failure_at is None:
+            last_failure_at = log.finished_at or log.started_at
+    if failures == 0 or failures > MAX_TRANSIENT_RETRIES:
+        return False
+    delay = min(RETRY_BACKOFF_BASE_SECONDS * 2 ** (failures - 1), RETRY_BACKOFF_CAP_SECONDS)
+    return last_failure_at is None or now >= last_failure_at + timedelta(seconds=delay)
 
-    Applies random jitter (0-30s) between each item to avoid thundering-herd
-    on Plaid's rate limits when multiple items sync in the same cycle.
+
+def sync_all_healthy(db: Session) -> list[dict]:
+    """Sync healthy items, plus errored items whose transient-failure retry is due.
+
+    Called by scheduler. Applies random jitter (5-30s) between each item to
+    avoid thundering-herd on Plaid's rate limits when multiple items sync in
+    the same cycle.
     """
-    items = db.query(PlaidItem).filter(PlaidItem.status == "healthy").all()
+    now = _utcnow()
+    candidates = (
+        db.query(PlaidItem)
+        .filter(PlaidItem.status.in_(("healthy", "error")))
+        .order_by(PlaidItem.id)
+        .all()
+    )
+    items = [
+        (i.id, i.institution_name)
+        for i in candidates
+        if i.status == "healthy" or _retry_due(i.id, db, now)
+    ]
     results = []
-    for i, item in enumerate(items):
-        if i > 0:
+    for n, (item_id, institution) in enumerate(items):
+        if n > 0:
             jitter = random.randint(5, 30)
-            logger.debug("Sync jitter: sleeping %ds before item %s", jitter, item.institution_name)
+            logger.debug("Sync jitter: sleeping %ds before item %s", jitter, institution)
             time.sleep(jitter)
         try:
-            result = sync_item(item.id, db)
-            results.append({"item_id": item.id, "institution": item.institution_name, **result})
+            result = sync_item(item_id, db)
+            results.append({"item_id": item_id, "institution": institution, **result})
         except Exception:
-            results.append({"item_id": item.id, "institution": item.institution_name, "error": "failed"})
+            results.append({"item_id": item_id, "institution": institution, "error": "failed"})
     return results
 
 
@@ -166,8 +270,11 @@ def _upsert_transactions(db: Session, item: PlaidItem, plaid_txns: list) -> int:
     for t in plaid_txns:
         account_db_id = account_map.get(t.account_id)
         if not account_db_id:
-            logger.warning("Unknown account %s in transaction %s", t.account_id, t.transaction_id)
-            continue
+            # Never skip it: skipping and then advancing the cursor loses the
+            # transaction for good. Fail the sync so the page is fetched again.
+            raise UnknownAccountError(
+                f"Unknown account {t.account_id} in transaction {t.transaction_id}"
+            )
 
         location = t.location if hasattr(t, "location") and t.location else None
         pfc = None
@@ -303,12 +410,12 @@ def _refresh_balances(access_token: str, item_db_id: int, db: Session):
                 db_acct.iso_currency_code = bal.iso_currency_code or "USD"
         db.commit()
     except Exception:
+        db.rollback()
         logger.exception("Balance refresh failed for item_id=%d", item_db_id)
 
 
-def store_accounts_from_plaid(access_token: str, item_db_id: int, db: Session):
-    """Fetch and store accounts after initial Link. Returns list of db IDs."""
-    client = get_plaid_client()
+def _upsert_accounts(client, access_token: str, item_db_id: int, db: Session) -> list[int]:
+    """Insert accounts Plaid returns that are not stored yet. Flushes, never commits."""
     req = AccountsGetRequest(access_token=access_token)
     resp = client.accounts_get(req)
     ids = []
@@ -338,5 +445,11 @@ def store_accounts_from_plaid(access_token: str, item_db_id: int, db: Session):
         db.add(db_acct)
         db.flush()
         ids.append(db_acct.id)
+    return ids
+
+
+def store_accounts_from_plaid(access_token: str, item_db_id: int, db: Session):
+    """Fetch and store accounts after initial Link. Returns list of db IDs."""
+    ids = _upsert_accounts(get_plaid_client(), access_token, item_db_id, db)
     db.commit()
     return ids

@@ -209,12 +209,19 @@ function testCurrentRule() {
     if (!value) return;
     apiPost('/api/rules/preview', {match_field: field, match_op: op, match_value: value}).then(function(data) {
         var el = document.getElementById('testResultsList');
+        el.textContent = '';
         if (!data.hits || !data.hits.length) {
             el.textContent = 'No matches found.';
         } else {
-            el.innerHTML = data.hits.map(function(h) {
-                return '<div style="padding:3px 0;border-bottom:1px solid var(--border);">' + h.date + ' — ' + (h.merchant_name || h.name) + ' — $' + Math.abs(h.amount).toFixed(2) + '</div>';
-            }).join('');
+            // Bank text is untrusted: every value goes in as text, never HTML.
+            data.hits.forEach(function(h) {
+                var row = document.createElement('div');
+                row.style.padding = '3px 0';
+                row.style.borderBottom = '1px solid var(--border)';
+                row.textContent = h.date + ' — ' + (h.merchant_name || h.name || '') +
+                    ' — $' + Math.abs(Number(h.amount) || 0).toFixed(2);
+                el.appendChild(row);
+            });
         }
         document.getElementById('testResults').style.display = 'block';
     }).catch(function() { showToast('Preview failed', 'error'); });

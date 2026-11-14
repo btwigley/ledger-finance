@@ -7,6 +7,7 @@ from functools import lru_cache
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 
 class Settings(BaseSettings):
@@ -63,11 +64,18 @@ class Settings(BaseSettings):
     display_timezone: str = "US/Eastern"
 
     @property
-    def database_url(self) -> str:
-        return (
-            f"mysql+pymysql://{self.db_user}:{self.db_password}"
-            f"@{self.db_host}:{self.db_port}/{self.db_name}"
-            "?charset=utf8mb4"
+    def database_url(self) -> URL:
+        # A URL object, not an interpolated string: a password containing
+        # "@", "/", ":" or "%" would otherwise change the parsed host.
+        # Pass it to create_engine as is; str(URL) masks the password.
+        return URL.create(
+            "mysql+pymysql",
+            username=self.db_user,
+            password=self.db_password,
+            host=self.db_host,
+            port=self.db_port,
+            database=self.db_name,
+            query={"charset": "utf8mb4"},
         )
 
     @property

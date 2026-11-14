@@ -6,6 +6,7 @@
     <div>
         <span style="font-size:14px;color:var(--text-dim);">Monthly total: </span>
         <span style="font-size:18px;font-weight:700;color:var(--danger);">${{ "%.2f"|format(monthly_total) }}</span>
+        {% if unknown_frequency %}<span style="font-size:12px;color:var(--text-dim);" title="Weekly, yearly and other charges are converted to a monthly figure; a charge with no known frequency is left out."> (excludes {{ unknown_frequency }} with unknown frequency)</span>{% endif %}
     </div>
 </div>
 

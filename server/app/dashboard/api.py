@@ -307,7 +307,7 @@ def update_account_settings(
     acct = db.query(Account).filter(Account.id == account_id).first()
     if not acct:
         raise HTTPException(404, "Account not found")
-    if body.default_business_unit is not None:
+    if "default_business_unit" in body.model_fields_set:
         acct.default_business_unit = body.default_business_unit or None
     if body.is_business_account is not None:
         acct.is_business_account = body.is_business_account

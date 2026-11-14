@@ -1,6 +1,7 @@
 # Environment & Secrets
 .env
 .env.*
+!.env.template
 *.pem
 *.key
 *.p12

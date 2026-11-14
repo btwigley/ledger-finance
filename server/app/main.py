@@ -138,13 +138,14 @@ def health_check():
 @app.get("/readyz")
 def readyz():
     import redis as redis_lib
+    from sqlalchemy import text
     settings = get_settings()
     checks = {"db": "unknown", "redis": "unknown"}
     try:
         from .database import get_db_session
         db = get_db_session()
         try:
-            db.execute("SELECT 1")
+            db.execute(text("SELECT 1"))
             checks["db"] = "ok"
         finally:
             db.close()
@@ -160,4 +161,7 @@ def readyz():
     except Exception:
         checks["redis"] = "error"
     overall = "healthy" if all(v == "ok" for v in checks.values()) else "degraded"
-    return {"status": overall, "checks": checks, "version": settings.app_version}
+    return JSONResponse(
+        {"status": overall, "checks": checks, "version": settings.app_version},
+        status_code=200 if overall == "healthy" else 503,
+    )

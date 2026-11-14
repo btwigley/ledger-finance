@@ -295,6 +295,25 @@ def transactions_page(
 
 # ── Recurring Page ───────────────────────────────────────────────
 
+# Charges per month for each stored frequency, on a 52-weeks / 12-months year.
+# UNKNOWN (or anything unlisted) is left out of the monthly total rather than
+# guessed; the page says how many streams that left out.
+MONTHLY_FACTORS = {
+    "WEEKLY": 52 / 12,
+    "BIWEEKLY": 26 / 12,
+    "SEMI_MONTHLY": 2.0,
+    "MONTHLY": 1.0,
+    "QUARTERLY": 1 / 3,
+    "SEMI_ANNUALLY": 1 / 6,
+    "ANNUALLY": 1 / 12,
+}
+
+
+def monthly_equivalent(amount: float, frequency) -> Optional[float]:
+    """Monthly cost of one recurring charge, or None when its frequency is unknown."""
+    factor = MONTHLY_FACTORS.get(str(frequency or "").upper())
+    return None if factor is None else amount * factor
+
 @router.get("/recurring", response_class=HTMLResponse)
 def recurring_page(request: Request, db: Session = Depends(get_db), status: Optional[str] = None):
     auth = require_auth(request)
@@ -307,10 +326,15 @@ def recurring_page(request: Request, db: Session = Depends(get_db), status: Opti
 
     streams = []
     monthly_total = 0.0
+    unknown_frequency = 0
     for s, acct_name in streams_raw:
         amt = float(s.average_amount) if s.average_amount else 0
         if s.is_active and s.user_action in ("keep", "cancel_pending"):
-            monthly_total += amt
+            monthly = monthly_equivalent(amt, s.frequency)
+            if monthly is None:
+                unknown_frequency += 1
+            else:
+                monthly_total += monthly
         streams.append({
             "id": s.id,
             "merchant_name": s.merchant_name,
@@ -329,6 +353,7 @@ def recurring_page(request: Request, db: Session = Depends(get_db), status: Opti
         "active_page": "recurring",
         "streams": streams,
         "monthly_total": monthly_total,
+        "unknown_frequency": unknown_frequency,
         "filter_status": status,
     })
 

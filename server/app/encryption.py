@@ -1,6 +1,6 @@
 """AES-256-GCM encryption for Plaid access tokens.
 
-Stores nonce (12 bytes) + tag (16 bytes) + ciphertext as a single blob.
+Stores nonce (12 bytes) + ciphertext + GCM tag (16 bytes) as a single blob.
 Key must be 32 bytes, provided as hex in PLAID_ENCRYPTION_KEY env var.
 """
 
