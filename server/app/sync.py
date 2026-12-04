@@ -142,6 +142,7 @@ def sync_item(item_id: int, db: Session) -> dict:
 
         added_count = _upsert_transactions(db, item, added_all)
         modified_count = _upsert_transactions(db, item, modified_all)
+        _preserve_pending_edits(db, item.id, removed_ids)
         removed_count = _soft_delete_transactions(db, removed_ids)
 
         item.cursor = cursor
@@ -375,6 +376,62 @@ def _upsert_transactions(db: Session, item: PlaidItem, plaid_txns: list) -> int:
 
     db.flush()
     return count
+
+
+def posted_successors(db: Session, account_id: int, pending_plaid_id: str):
+    return db.query(Transaction).filter(
+        Transaction.pending_transaction_id == pending_plaid_id,
+        Transaction.account_id == account_id,
+        Transaction.pending.is_(False),
+    )
+
+
+def _preserve_pending_edits(db: Session, item_id: int, removed_ids: list[str]) -> None:
+    """Carry owner decisions onto a uniquely linked posted charge before deleting its pending row."""
+    if not removed_ids:
+        return
+
+    item_accounts = db.query(Account.id).filter(Account.item_id == item_id)
+    pending_rows = (
+        db.query(Transaction)
+        .filter(
+            Transaction.plaid_transaction_id.in_(removed_ids),
+            Transaction.account_id.in_(item_accounts),
+            Transaction.pending.is_(True),
+        )
+        .order_by(Transaction.id)
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
+    for pending in pending_rows:
+        if not pending.reviewed and pending.notes is None:
+            continue
+
+        successors = posted_successors(db, pending.account_id, pending.plaid_transaction_id)
+        candidates = successors.with_entities(Transaction.id).limit(2).all()
+        if len(candidates) != 1:
+            continue
+
+        # Lock only the identified successor. The provider link has no lookup index.
+        posted = (
+            successors.filter(Transaction.id == candidates[0].id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+        if posted is None:
+            continue
+        if pending.reviewed and not posted.reviewed:
+            posted.reviewed = True
+            posted.business_unit = pending.business_unit
+            posted.expense_category = pending.expense_category
+            posted.is_deductible = pending.is_deductible
+            posted.rule_id = pending.rule_id
+        if posted.notes is None:
+            posted.notes = pending.notes
+
+    db.flush()
 
 
 def _soft_delete_transactions(db: Session, transaction_ids: list[str]) -> int:

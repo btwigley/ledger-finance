@@ -19,7 +19,7 @@ from ..encryption import encrypt_token, decrypt_token
 from ..models import Account, CategorizationRule, PlaidItem, RecurringStream, Transaction
 from ..plaid_client import get_plaid_client
 from ..rules import apply_rules, preview_rule
-from ..sync import store_accounts_from_plaid, sync_item
+from ..sync import posted_successors, store_accounts_from_plaid, sync_item
 from .auth import require_auth, validate_session
 
 logger = logging.getLogger(__name__)
@@ -149,26 +149,49 @@ def categorize_transaction(
     request: Request, txn_id: int, body: CategorizeRequest, db: Session = Depends(get_db)
 ):
     _require_api_auth(request)
-    txn = db.query(Transaction).filter(Transaction.id == txn_id).first()
-    if not txn:
-        raise HTTPException(404, "Transaction not found")
-    txn.business_unit = body.business_unit
-    txn.expense_category = body.expense_category
-    txn.is_deductible = body.is_deductible
-    txn.reviewed = True
-    db.commit()
+    _write_owner_edit(db, txn_id, {
+        Transaction.business_unit: body.business_unit,
+        Transaction.expense_category: body.expense_category,
+        Transaction.is_deductible: body.is_deductible,
+        Transaction.reviewed: True,
+    })
     return {"status": "ok"}
 
 
 @router.post("/transactions/{txn_id}/review")
 def review_transaction(request: Request, txn_id: int, db: Session = Depends(get_db)):
     _require_api_auth(request)
-    txn = db.query(Transaction).filter(Transaction.id == txn_id).first()
-    if not txn:
-        raise HTTPException(404, "Transaction not found")
-    txn.reviewed = True
-    db.commit()
+    _write_owner_edit(db, txn_id, {Transaction.reviewed: True})
     return {"status": "ok"}
+
+
+def _write_owner_edit(db: Session, txn_id: int, values: dict) -> None:
+    original = (
+        db.query(Transaction.plaid_transaction_id, Transaction.account_id, Transaction.pending)
+        .filter(Transaction.id == txn_id)
+        .first()
+    )
+    if original is None:
+        raise HTTPException(404, "Transaction not found")
+
+    written = db.query(Transaction).filter(Transaction.id == txn_id).update(
+        values, synchronize_session=False,
+    )
+    if not written and original.pending:
+        # A posting can delete the pending row while this UPDATE waits. End the
+        # original read snapshot before looking for the committed replacement.
+        db.rollback()
+        successors = posted_successors(db, original.account_id, original.plaid_transaction_id)
+        candidates = successors.with_entities(Transaction.id).limit(2).all()
+        if len(candidates) > 1:
+            raise HTTPException(409, "This charge posted as more than one transaction. Refresh and edit the posted one.")
+        if candidates:
+            written = successors.filter(Transaction.id == candidates[0].id).update(
+                values, synchronize_session=False,
+            )
+    if not written:
+        raise HTTPException(404, "Transaction not found")
+    db.commit()
 
 
 # ── Recurring Actions ────────────────────────────────────────────
