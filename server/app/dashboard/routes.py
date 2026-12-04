@@ -78,6 +78,13 @@ async def login_submit(request: Request):
     if check_credentials(username, password):
         clear_login_attempts(client_ip)
         token = create_session()
+        if token is None:
+            return templates.TemplateResponse(
+                request=request,
+                name="login.html",
+                context={"error": "Sign-in is temporarily unavailable. Try again later."},
+                status_code=503,
+            )
         resp = RedirectResponse("/", status_code=302)
         return set_session_cookie(resp, token)
     record_failed_login(client_ip)

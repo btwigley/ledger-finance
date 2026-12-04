@@ -224,3 +224,36 @@ def test_csv_exports_preserve_literal_text_and_numeric_values(db, session_factor
     reports = csv.DictReader(io.StringIO(got_report.text))
     assert reports.fieldnames == ["Date", "Merchant", "Amount", "Account", "Business Unit", "Category", "Deductible"]
     assert list(reports) == [{name: charge[name] for name in reports.fieldnames}]
+
+
+@pytest.mark.parametrize("redis_available", [True, False])
+def test_login_reports_redis_session_failure(monkeypatch, redis_available):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from app.dashboard import auth, routes
+
+    class SessionRedis:
+        def set(self, key, value, ex):
+            if not redis_available:
+                raise ConnectionError("synthetic Redis refusal")
+            return True
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(auth, "_get_redis", SessionRedis)
+    monkeypatch.setattr(routes, "is_locked_out", lambda _: False)
+    monkeypatch.setattr(routes, "check_credentials", lambda username, password: True)
+    monkeypatch.setattr(routes, "clear_login_attempts", lambda _: None)
+    client = TestClient(main.app, base_url="https://ledger.example.test")
+    response = client.post(
+        "/login", data={"username": "fixture", "password": "fixture"}, follow_redirects=False
+    )
+    if redis_available:
+        assert response.status_code == 302
+        assert response.cookies.get("ledger_session")
+    else:
+        assert response.status_code == 503
+        assert "Sign-in is temporarily unavailable" in response.text
+        assert "set-cookie" not in response.headers

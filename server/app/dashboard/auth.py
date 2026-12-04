@@ -33,7 +33,7 @@ def _get_redis() -> redis_lib.Redis:
     )
 
 
-def create_session() -> str:
+def create_session() -> Optional[str]:
     token = secrets.token_urlsafe(32)
     try:
         r = _get_redis()
@@ -41,6 +41,7 @@ def create_session() -> str:
         r.close()
     except Exception:
         logger.warning('{"event": "session_create_redis_failure"}')
+        return None
     return token
 
 
