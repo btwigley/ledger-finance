@@ -3,7 +3,7 @@
 import csv
 import io
 import logging
-from datetime import date, timedelta
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -21,6 +21,7 @@ from ..plaid_client import get_plaid_client
 from ..rules import apply_rules, preview_rule
 from ..sync import posted_successors, store_accounts_from_plaid, sync_item
 from .auth import require_auth, validate_session
+from .filters import filter_transactions, report_range
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -354,18 +355,25 @@ def export_transactions(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     business_unit: Optional[str] = None,
+    account_id: Optional[str] = None,
+    expense_category: Optional[str] = None,
+    reviewed: Optional[str] = None,
+    q: Optional[str] = None,
 ):
     _require_api_auth(request)
     query = db.query(Transaction, Account.name.label("account_name")).join(
         Account, Account.id == Transaction.account_id
-    ).filter(Transaction.pending == False)
-    if date_from:
-        query = query.filter(Transaction.date >= date_from)
-    if date_to:
-        query = query.filter(Transaction.date <= date_to)
-    if business_unit:
-        query = query.filter(Transaction.business_unit == business_unit)
-    rows = query.order_by(Transaction.date.desc()).all()
+    )
+    rows = filter_transactions(
+        query,
+        date_from=date_from,
+        date_to=date_to,
+        account_id=account_id,
+        business_unit=business_unit,
+        expense_category=expense_category,
+        reviewed=reviewed,
+        q=q,
+    ).order_by(Transaction.date.desc(), Transaction.id.desc()).all()
 
     output = io.StringIO()
     writer = csv.writer(output)
@@ -394,17 +402,7 @@ def export_reports(
     date_to: Optional[str] = None,
 ):
     _require_api_auth(request)
-    today = date.today()
-    if period == "month":
-        start = today.replace(day=1)
-    elif period == "quarter":
-        q_month = ((today.month - 1) // 3) * 3 + 1
-        start = today.replace(month=q_month, day=1)
-    elif period == "custom" and date_from:
-        start = date.fromisoformat(date_from)
-    else:
-        start = today.replace(month=1, day=1)
-    end = date.fromisoformat(date_to) if date_to else today
+    start, end = report_range(period, date_from, date_to, date.today())
 
     rows = (
         db.query(Transaction, Account.name.label("account_name"))

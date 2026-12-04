@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query
@@ -29,6 +30,7 @@ from .auth import (
     set_session_cookie,
     validate_session,
 )
+from .filters import filter_transactions, report_range
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -227,25 +229,16 @@ def transactions_page(
         return auth
 
     per_page = 50
-    query = db.query(Transaction).filter(Transaction.pending == False)
-
-    if date_from:
-        query = query.filter(Transaction.date >= date_from)
-    if date_to:
-        query = query.filter(Transaction.date <= date_to)
-    if account_id:
-        query = query.filter(Transaction.account_id == int(account_id))
-    if business_unit:
-        query = query.filter(Transaction.business_unit == business_unit)
-    if expense_category:
-        query = query.filter(Transaction.expense_category == expense_category)
-    if reviewed in ("0", "1"):
-        query = query.filter(Transaction.reviewed == (reviewed == "1"))
-    if q:
-        like = f"%{q}%"
-        query = query.filter(
-            (Transaction.merchant_name.ilike(like)) | (Transaction.name.ilike(like))
-        )
+    query = filter_transactions(
+        db.query(Transaction),
+        date_from=date_from,
+        date_to=date_to,
+        account_id=account_id,
+        business_unit=business_unit,
+        expense_category=expense_category,
+        reviewed=reviewed,
+        q=q,
+    )
 
     total = query.count()
     total_pages = max(1, (total + per_page - 1) // per_page)
@@ -277,9 +270,7 @@ def transactions_page(
     bus = sorted({t.business_unit for t in db.query(Transaction.business_unit).filter(Transaction.business_unit.isnot(None)).distinct()})
     cats = sorted({t.expense_category for t in db.query(Transaction.expense_category).filter(Transaction.expense_category.isnot(None)).distinct()})
 
-    params = request.query_params
-    qs_parts = [f"{k}={v}" for k, v in params.items() if k != "page"]
-    query_string = "&".join(qs_parts)
+    query_string = urlencode([(k, v) for k, v in request.query_params.multi_items() if k != "page"])
 
     return templates.TemplateResponse("transactions.html", {
         "request": request,
@@ -379,20 +370,7 @@ def reports_page(
     if auth:
         return auth
 
-    today = date.today()
-    if period == "month":
-        start = today.replace(day=1)
-        end = today
-    elif period == "quarter":
-        q_month = ((today.month - 1) // 3) * 3 + 1
-        start = today.replace(month=q_month, day=1)
-        end = today
-    elif period == "ytd":
-        start = today.replace(month=1, day=1)
-        end = today
-    else:
-        start = date.fromisoformat(date_from) if date_from else today.replace(month=1, day=1)
-        end = date.fromisoformat(date_to) if date_to else today
+    start, end = report_range(period, date_from, date_to, date.today())
 
     txns = (
         db.query(Transaction)
@@ -436,8 +414,7 @@ def reports_page(
     top_cats = sorted(cat_totals.items(), key=lambda x: x[1], reverse=True)[:10]
     cat_chart = {"labels": [c[0] for c in top_cats], "values": [c[1] for c in top_cats]}
 
-    params = request.query_params
-    qs = "&".join(f"{k}={v}" for k, v in params.items())
+    qs = urlencode({"period": "custom", "date_from": start.isoformat(), "date_to": end.isoformat()})
 
     return templates.TemplateResponse("reports.html", {
         "request": request,
