@@ -146,3 +146,81 @@ def test_rule_preview_never_puts_bank_text_into_html():
     body = re.search(r"function testCurrentRule\(\)\s*\{(.*?)\n\}", html, re.S).group(1)
     assert "innerHTML" not in body
     assert "textContent" in body
+
+
+def test_csv_exports_preserve_literal_text_and_numeric_values(db, session_factory, monkeypatch):
+    import csv
+    import io
+    from datetime import date
+
+    from fastapi.testclient import TestClient
+
+    from app import database, main
+    from app.dashboard import auth
+    from app.models import Account, Transaction
+
+    token = "synthetic-export-session"
+    monkeypatch.setattr(auth, "_get_redis", lambda: SimpleNamespace(
+        exists=lambda key: key == f"ledger:session:{token}", close=lambda: None,
+    ))
+
+    def use_local_db():
+        with session_factory() as session:
+            yield session
+
+    monkeypatch.setitem(main.app.dependency_overrides, database.get_db, use_local_db)
+    account = Account(plaid_account_id="fixture-account", item_id=1, name="@Local Ledger")
+    db.add(account)
+    db.flush()
+    export_day = date(2026, 11, 12)
+    db.add_all([
+        Transaction(
+            plaid_transaction_id="fixture-charge", account_id=account.id, date=export_day,
+            amount=27.25, merchant_name=" + Main Lane", name="\tWarranty note",
+            business_unit="PERSONAL", expense_category="- Archive credits",
+            reviewed=True, pending=False,
+        ),
+        Transaction(
+            plaid_transaction_id="fixture-refund", account_id=account.id, date=export_day,
+            amount=-12.5, merchant_name="Ordinary", name="plain, with punctuation", pending=False,
+        ),
+        Transaction(
+            plaid_transaction_id="fixture-pending", account_id=account.id, date=export_day,
+            amount=9.0, merchant_name="Still pending", pending=True,
+        ),
+    ])
+    db.commit()
+
+    client = TestClient(main.app, base_url="https://testserver")
+    try:
+        assert client.get("/api/export/transactions").status_code == 401
+        client.cookies.set("ledger_session", token)
+        got_transactions = client.get("/api/export/transactions")
+        got_report = client.get("/api/export/reports", params={
+            "period": "custom", "date_from": export_day.isoformat(), "date_to": export_day.isoformat(),
+        })
+    finally:
+        client.close()
+
+    for response in (got_transactions, got_report):
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/csv")
+        assert response.headers["content-disposition"].startswith("attachment;")
+
+    transactions = csv.DictReader(io.StringIO(got_transactions.text))
+    assert transactions.fieldnames == [
+        "Date", "Merchant", "Description", "Amount", "Account", "Business Unit", "Category",
+        "Deductible", "Reviewed",
+    ]
+    by_amount = {row["Amount"]: row for row in transactions}
+    assert set(by_amount) == {"27.25", "-12.5"}
+    charge = by_amount["27.25"]
+    assert (charge["Merchant"], charge["Description"], charge["Account"], charge["Category"]) == (
+        "' + Main Lane", "'\tWarranty note", "'@Local Ledger", "'- Archive credits",
+    )
+    assert charge["Reviewed"] == "Yes"
+    assert by_amount["-12.5"]["Description"] == "plain, with punctuation"
+
+    reports = csv.DictReader(io.StringIO(got_report.text))
+    assert reports.fieldnames == ["Date", "Merchant", "Amount", "Account", "Business Unit", "Category", "Deductible"]
+    assert list(reports) == [{name: charge[name] for name in reports.fieldnames}]

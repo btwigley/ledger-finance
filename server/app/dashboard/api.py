@@ -340,6 +340,13 @@ def update_account_settings(
 
 # ── CSV Exports ──────────────────────────────────────────────────
 
+def _csv_safe(value):
+    """Keep imported text as text in a spreadsheet and leave numeric values numeric."""
+    if isinstance(value, str) and (value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@"))):
+        return "'" + value
+    return value
+
+
 @router.get("/export/transactions")
 def export_transactions(
     request: Request,
@@ -364,11 +371,11 @@ def export_transactions(
     writer = csv.writer(output)
     writer.writerow(["Date", "Merchant", "Description", "Amount", "Account", "Business Unit", "Category", "Deductible", "Reviewed"])
     for t, acct_name in rows:
-        writer.writerow([
+        writer.writerow([_csv_safe(value) for value in (
             str(t.date), t.merchant_name or "", t.name or "", float(t.amount) if t.amount else 0,
             acct_name, t.business_unit or "", t.expense_category or "",
             "Yes" if t.is_deductible else "No", "Yes" if t.reviewed else "No",
-        ])
+        )])
 
     output.seek(0)
     return StreamingResponse(
@@ -411,11 +418,11 @@ def export_reports(
     writer = csv.writer(output)
     writer.writerow(["Date", "Merchant", "Amount", "Account", "Business Unit", "Category", "Deductible"])
     for t, acct_name in rows:
-        writer.writerow([
+        writer.writerow([_csv_safe(value) for value in (
             str(t.date), t.merchant_name or t.name or "", float(t.amount),
             acct_name, t.business_unit or "", t.expense_category or "",
             "Yes" if t.is_deductible else "No",
-        ])
+        )])
 
     output.seek(0)
     return StreamingResponse(
